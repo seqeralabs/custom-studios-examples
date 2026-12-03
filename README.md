@@ -1,4 +1,4 @@
-# Rex Connect Studio
+# Rex Studio
 
 A plain [Rex](https://www.superlogical.com/rex/docs) server running as a
 [custom Seqera Studio](https://docs.seqera.io/platform-cloud/studios/custom-envs).
@@ -10,11 +10,9 @@ not currently complete Seqera Connect's login flow. See
 [the HTTPS investigation](docs/https-investigation.md) for the evidence and
 where work stopped.
 
-This branch, `rex-connect`, is separate from the existing
-[`rex` Studio](https://github.com/seqeralabs/custom-studios-examples/tree/rex).
-That branch provides a browser terminal and optional Tailscale. This branch
-also includes the on-demand launcher and Lua command-palette actions, updated
-to create this image and tunnel its loopback HTTP port over SSH.
+The `rex` branch is the canonical Rex Studio example. It includes the image,
+on-demand launcher, and Lua command-palette actions. The launcher creates
+this image and tunnels its loopback HTTP port over SSH.
 
 ## How it runs
 
@@ -97,15 +95,15 @@ The image does not provide a browser terminal UI.
 Build the Studio target:
 
 ```sh
-docker build --platform=linux/amd64 -t rex-connect:amd64 .seqera
-bash tests/rex-connect-smoke.sh rex-connect:amd64 linux/amd64
+docker build --platform=linux/amd64 -t rex-studio:amd64 .seqera
+bash tests/rex-studio-smoke.sh rex-studio:amd64 linux/amd64
 ```
 
 On Apple Silicon, also test native terminal execution:
 
 ```sh
-docker build --platform=linux/arm64 -t rex-connect:arm64 .seqera
-bash tests/rex-connect-smoke.sh rex-connect:arm64 linux/arm64
+docker build --platform=linux/arm64 -t rex-studio:arm64 .seqera
+bash tests/rex-studio-smoke.sh rex-studio:arm64 linux/arm64
 ```
 
 The smoke test overrides Connect's entrypoint, which requires Platform launch
@@ -118,10 +116,10 @@ For manual local use, Docker must reach the container port. Override the bind
 address but publish it only on the host's loopback:
 
 ```sh
-docker run --rm --name rex-connect-local \
+docker run --rm --name rex-studio-local \
   -p 127.0.0.1:17297:3000 \
   -e CONNECT_TOOL_PORT=3000 -e REX_HTTP_BIND=0.0.0.0 \
-  --entrypoint /usr/local/bin/start-rex-studio.sh rex-connect:amd64
+  --entrypoint /usr/local/bin/start-rex-studio.sh rex-studio:amd64
 ```
 
 Then, from another terminal:
@@ -133,7 +131,7 @@ rex -S http://127.0.0.1:17297 ls
 ## Add to Seqera Studios
 
 1. Select **Studios > Add Studio > Git repository**.
-2. Use `https://github.com/seqeralabs/custom-studios-examples`, branch `rex-connect`.
+2. Use `https://github.com/seqeralabs/custom-studios-examples`, branch `rex`.
 3. Select a compatible compute environment, enable **SSH Connection**, and set
    a lifespan before starting it.
 
@@ -146,7 +144,7 @@ existing Studio or publish a container image automatically.
 Install the client-side launcher from this branch:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex/install.sh | sh
 ```
 
 Set `TOWER_ACCESS_TOKEN` and `REX_STUDIO_WORKSPACE=org/workspace` in your local
@@ -159,7 +157,7 @@ Use your configuration's source when the deployed config is managed.
 Run `rex config check` and `rex config reload` afterwards.
 
 The actions are **New Seqera Studio** and **List Seqera Studios**. New runs
-`rex-studio new`, which creates a private, SSH-enabled Studio from `rex-connect`,
+`rex-studio new`, which creates a private, SSH-enabled Studio from `rex`,
 keeps its SSH tunnel running through launchd or systemd, and adds a local HTTP
 Rex host. The tunnel forwards to the private `127.0.0.1:7297` listener. This uses the
 same Rex server that listens on Connect's tool port and needs no OIDC

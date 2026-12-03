@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the built image, not a stubbed Rex executable.
 set -euo pipefail
-image="${1:?Usage: rex-connect-smoke.sh IMAGE [PLATFORM] [TOOL_PORT]}"
+image="${1:?Usage: rex-studio-smoke.sh IMAGE [PLATFORM] [TOOL_PORT]}"
 platform="${2:-linux/amd64}"
 tool_port="${3:-3000}"
 container=
@@ -33,7 +33,7 @@ if docker run --rm --platform "$platform" -e CONNECT_TOOL_PORT=3000 \
 fi
 
 container=$(docker run -d --platform "$platform" \
-    --label rex-connect-smoke=true -e CONNECT_TOOL_PORT="$tool_port" \
+    --label rex-studio-smoke=true -e CONNECT_TOOL_PORT="$tool_port" \
     --entrypoint /usr/local/bin/start-rex-studio.sh "$image")
 
 wait_for_rex() {
@@ -66,19 +66,19 @@ docker exec "$container" grep -Eq '^Name:[[:space:]]*rex$' /proc/1/status
 docker exec "$container" rex --autostart=false ls --json
 # The HTTP listener and local Unix socket must reach the same server.
 docker exec "$container" rex --autostart=false \
-    -S "http://127.0.0.1:$tool_port" new rex-connect-smoke --json
+    -S "http://127.0.0.1:$tool_port" new rex-studio-smoke --json
 
 docker exec "$container" rex --autostart=false ls --json |
-    grep -F '"label": "rex-connect-smoke"'
+    grep -F '"label": "rex-studio-smoke"'
 docker exec "$container" rex --autostart=false -S http://127.0.0.1:7297 ls --json |
-    grep -F '"label": "rex-connect-smoke"'
+    grep -F '"label": "rex-studio-smoke"'
 if docker exec "$container" curl --noproxy '*' --silent --max-time 2 \
     --output /dev/null "http://$container_ip:7297/"; then
     echo "Rex SSH-forwarding port unexpectedly accepts non-loopback traffic" >&2
     exit 1
 fi
 docker exec "$container" rex --autostart=false \
-    run -s rex-connect-smoke --wait -- sh -c 'printf "terminal-ok\n" > /tmp/rex-terminal-proof'
+    run -s rex-studio-smoke --wait -- sh -c 'printf "terminal-ok\n" > /tmp/rex-terminal-proof'
 docker exec "$container" grep -x terminal-ok /tmp/rex-terminal-proof
 
 # A clean stop must save state and a restart must restore the session.
@@ -87,5 +87,5 @@ docker stop --time 15 "$container" >/dev/null
 docker start "$container" >/dev/null
 wait_for_rex
 docker exec "$container" rex --autostart=false ls --json |
-    grep -F '"label": "rex-connect-smoke"'
+    grep -F '"label": "rex-studio-smoke"'
 printf 'PASS: %s loopback HTTP API, Unix socket, terminal, shutdown and restore\n' "$platform"

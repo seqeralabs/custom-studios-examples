@@ -11,7 +11,7 @@ Work through the steps in order. After each step, show me the command you ran an
 1. Install `rex-studio`:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/install.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex/install.sh | sh
    ```
 
    If it reports a missing tool, tell me the install hint it printed and wait for me to install it. If it warns that `~/.local/bin` is not on PATH, show me the line to add to my shell profile and wait for me to add it.
@@ -59,7 +59,7 @@ Work through the steps in order. After each step, show me the command you ran an
 8. Optional. Ask me whether I want **New Seqera Studio** and **List Seqera Studios** in the Rex command palette. If I do, show me the contents of `rex-actions.lua`:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/rex-actions.lua
+   curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex/rex-actions.lua
    ```
 
    **Wait for me** to paste it into `~/.config/rex/init.lua`. Do not edit that file yourself. Then run `rex config check` and `rex config reload`.

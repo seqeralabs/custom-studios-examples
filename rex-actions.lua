@@ -1,6 +1,6 @@
 -- Seqera Studio actions for Rex. Paste into ~/.config/rex/init.lua, then run
 -- `rex config reload`. Needs this branch's rex-studio on your interactive PATH.
--- The launcher creates the rex-connect image and tunnels its loopback port over SSH;
+-- The launcher creates the rex image and tunnels its loopback port over SSH;
 -- the same remote server also serves HTTP on Connect's assigned tool port.
 
 local function shell_quote(s)

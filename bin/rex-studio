@@ -12,7 +12,7 @@
 #   rex-studio doctor
 #   rex-studio help
 #
-# new creates a Studio from the rex-connect branch, waits for it, keeps an SSH tunnel
+# new creates a Studio from the rex branch, waits for it, keeps an SSH tunnel
 # to its Rex server running (launchd on macOS, systemd --user on Linux), adds
 # a Rex host studio-NAME, and creates a Rex session NAME on it.
 # NAME is a Studio name or session ID (with or without the leading "a").
@@ -23,14 +23,14 @@
 #   REX_STUDIO_WORKSPACE   default workspace, as org/workspace
 #   REX_STUDIO_COMPUTE_ENV default compute environment name
 #   REX_STUDIO_REPO        default https://github.com/seqeralabs/custom-studios-examples
-#   REX_STUDIO_REVISION    default rex-connect
+#   REX_STUDIO_REVISION    default rex
 #   REX_STUDIO_PORT_BASE   first local tunnel port, default 20000
 
 set -euo pipefail
 
 api_base=${TOWER_API_ENDPOINT:-https://api.cloud.seqera.io}
 repo=${REX_STUDIO_REPO:-https://github.com/seqeralabs/custom-studios-examples}
-revision=${REX_STUDIO_REVISION:-rex-connect}
+revision=${REX_STUDIO_REVISION:-rex}
 state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/rex-studio
 agent_prefix=io.seqera.rex-studio.
 # TCP forwarding works with deployed Connect gateways that lack stream-local forwarding.
