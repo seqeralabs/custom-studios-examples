@@ -4,6 +4,12 @@ A plain [Rex](https://www.superlogical.com/rex/docs) server running as a
 [custom Seqera Studio](https://docs.seqera.io/platform-cloud/studios/custom-envs).
 Rex is the primary tool, not a background service beside VS Code or TTYD.
 
+**SSH is the only supported remote connection method for this example.**
+Do not add the Studio's public HTTPS URL as a Rex remote host. Native Rex does
+not currently complete Seqera Connect's login flow. See
+[the HTTPS investigation](docs/https-investigation.md) for the evidence and
+where work stopped.
+
 This branch, `rex-connect`, is separate from the existing
 [`rex` Studio](https://github.com/seqeralabs/custom-studios-examples/tree/rex).
 That branch provides a browser terminal and optional Tailscale. This branch
@@ -31,33 +37,60 @@ The image uses Connect `0.15` and a checksum-verified Rex
 `1.0.0-preview.3` archive, pinned to commit
 `f70df2eaf1be2cf7ad83a000252f920a7c23819d`.
 
-## Authentication and access
+## Supported remote access: SSH
 
-The HTTP listener uses Rex's `--allow-anonymous`, but binds only to container
-loopback by default. Studio HTTPS traffic passes through Connect's Seqera OIDC
-authentication before reaching that listener. Do not expose the backend
-through a public port or assume that Rex performs a second authorization check.
-Any process inside the Studio can access the listener and run programs as the
-Studio user. Everyone authorized to reach this backend shares the same Rex
-server and sessions.
+Enable **SSH Connection** when adding the Studio and register your SSH public
+key in your Seqera Platform profile.
 
-A native Rex client must handle Connect's OIDC cookies to use the Studio HTTPS
-URL. That integration is **not verified**. This image does not bypass Connect's
-login, and it does not provide a browser terminal UI.
+The [Lua launcher](#lua-command-palette-actions) manages an SSH TCP tunnel and
+prints a local address to add in the Rex app. Although that address starts
+with `http://127.0.0.1`, the connection to the Studio travels through
+authenticated SSH, not public anonymous HTTP.
 
-For immediate native-client access, enable **SSH Connection** when adding the
-Studio. After configuring a local SSH alias with the username, host and port
-shown by Platform, use:
+For a manual connection, replace `SSH_PORT`, `SSH_USER`, and `SSH_HOST` with
+the connection details shown by Platform, then keep this command running:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -p SSH_PORT -l SSH_USER \
+  -L 127.0.0.1:17297:127.0.0.1:7297 SSH_HOST
+```
+
+In Rex, choose **Add Remote Host…** and enter `http://127.0.0.1:17297`.
+From another terminal, verify it with:
+
+```sh
+rex -S http://127.0.0.1:17297 ls
+```
+
+Use `-l` for the Studio username because it contains `@`. The tunnel must run
+on the same computer as the Rex client. If the Studio stops or expires, the
+connection ends; restart the Studio and tunnel before retrying.
+
+Rex also supports `ssh://` endpoints through a local SSH alias configured with
+Platform's host, port, and username:
 
 ```sh
 rex -S ssh://my-rex-studio ls
 ```
 
-Rex's direct SSH transport reaches the Unix socket. The Lua launcher instead
-keeps a client-side SSH TCP tunnel to `127.0.0.1:7297`, since deployed Connect
-gateways may not support Unix-socket forwarding. Both paths reach the same Rex
-server. Configure the alias on each client machine when using direct SSH.
-SSH authentication uses your Seqera profile key.
+That transport invokes the remote Rex CLI and reaches its Unix socket. The
+launcher uses TCP forwarding instead because deployed Connect gateways may
+reject Unix-socket forwarding. Both paths reach the same Rex process.
+
+### Internal HTTP and the public Studio URL
+
+The image keeps loopback HTTP listeners for Connect and SSH forwarding.
+They use `--allow-anonymous` but are not bound to a public interface by default.
+Do not expose them publicly or disable Seqera authentication. Any process
+inside the Studio can reach these listeners and run commands as its user.
+
+Connect authenticates public Studio HTTPS requests through Seqera OIDC.
+The native Mac app failed with misleading account-selection errors; adding
+`root@` did not fix it. HTTP/WebSocket terminal execution was verified only
+with a temporary, authenticated cookie adapter. That adapter is not shipped,
+and **direct Studio HTTPS is not a usable connection option in this example**.
+The image does not provide a browser terminal UI.
 
 ## Build and test locally
 
@@ -99,8 +132,6 @@ rex -S http://127.0.0.1:17297 ls
 
 ## Add to Seqera Studios
 
-After this branch is published:
-
 1. Select **Studios > Add Studio > Git repository**.
 2. Use `https://github.com/seqeralabs/custom-studios-examples`, branch `rex-connect`.
 3. Select a compatible compute environment, enable **SSH Connection**, and set
@@ -112,7 +143,7 @@ existing Studio or publish a container image automatically.
 
 ## Lua command-palette actions
 
-Install the client-side launcher from this branch after publication:
+Install the client-side launcher from this branch:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/install.sh | sh
