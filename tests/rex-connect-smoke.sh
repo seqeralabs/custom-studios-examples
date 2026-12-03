@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Exercise the built image, not a stubbed Rex executable.
 set -euo pipefail
-image="${1:?Usage: rex-connect-smoke.sh IMAGE [PLATFORM]}"
+image="${1:?Usage: rex-connect-smoke.sh IMAGE [PLATFORM] [TOOL_PORT]}"
 platform="${2:-linux/amd64}"
+tool_port="${3:-3000}"
 container=
 cleanup() {
     result=$?
@@ -32,13 +33,13 @@ if docker run --rm --platform "$platform" -e CONNECT_TOOL_PORT=3000 \
 fi
 
 container=$(docker run -d --platform "$platform" \
-    --label rex-connect-smoke=true -e CONNECT_TOOL_PORT=3000 \
+    --label rex-connect-smoke=true -e CONNECT_TOOL_PORT="$tool_port" \
     --entrypoint /usr/local/bin/start-rex-studio.sh "$image")
 
 wait_for_rex() {
     for (( attempt=0; attempt<30; attempt++ )); do
         if docker exec "$container" rex --autostart=false \
-            -S http://127.0.0.1:3000 ls --json >/dev/null 2>&1; then
+            -S "http://127.0.0.1:$tool_port" ls --json >/dev/null 2>&1; then
             return 0
         fi
         if [[ $(docker inspect --format '{{.State.Running}}' "$container") != true ]]; then
@@ -55,7 +56,7 @@ wait_for_rex
 # Default HTTP must not listen on the container's non-loopback interface.
 container_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
 if docker exec "$container" curl --noproxy '*' --silent --max-time 2 \
-    --output /dev/null "http://$container_ip:3000/"; then
+    --output /dev/null "http://$container_ip:$tool_port/"; then
     echo "Rex HTTP unexpectedly accepts non-loopback traffic" >&2
     exit 1
 fi
@@ -65,10 +66,17 @@ docker exec "$container" grep -Eq '^Name:[[:space:]]*rex$' /proc/1/status
 docker exec "$container" rex --autostart=false ls --json
 # The HTTP listener and local Unix socket must reach the same server.
 docker exec "$container" rex --autostart=false \
-    -S http://127.0.0.1:3000 new rex-connect-smoke --json
+    -S "http://127.0.0.1:$tool_port" new rex-connect-smoke --json
 
 docker exec "$container" rex --autostart=false ls --json |
     grep -F '"label": "rex-connect-smoke"'
+docker exec "$container" rex --autostart=false -S http://127.0.0.1:7297 ls --json |
+    grep -F '"label": "rex-connect-smoke"'
+if docker exec "$container" curl --noproxy '*' --silent --max-time 2 \
+    --output /dev/null "http://$container_ip:7297/"; then
+    echo "Rex SSH-forwarding port unexpectedly accepts non-loopback traffic" >&2
+    exit 1
+fi
 docker exec "$container" rex --autostart=false \
     run -s rex-connect-smoke --wait -- sh -c 'printf "terminal-ok\n" > /tmp/rex-terminal-proof'
 docker exec "$container" grep -x terminal-ok /tmp/rex-terminal-proof

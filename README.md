@@ -6,10 +6,9 @@ Rex is the primary tool, not a background service beside VS Code or TTYD.
 
 This branch, `rex-connect`, is separate from the existing
 [`rex` Studio](https://github.com/seqeralabs/custom-studios-examples/tree/rex).
-That branch provides a browser terminal, optional Tailscale, and on-demand
-Studio helpers. Those helpers are retained here for history but still target
-the original `rex` image and its separate port. They are not the launch path
-for this image.
+That branch provides a browser terminal and optional Tailscale. This branch
+also includes the on-demand launcher and Lua command-palette actions, updated
+to create this image and tunnel its loopback HTTP port over SSH.
 
 ## How it runs
 
@@ -18,7 +17,8 @@ Seqera Connect entrypoint
   -> start-rex-studio.sh
      -> rex server run
         -> HTTP on 127.0.0.1:$CONNECT_TOOL_PORT
-        -> private local Unix socket for SSH
+        -> HTTP on 127.0.0.1:7297 for SSH TCP forwarding
+        -> private local Unix socket for direct ssh:// access
 ```
 
 Connect is the container entrypoint and supplies Studio integration. Rex stays
@@ -53,9 +53,11 @@ shown by Platform, use:
 rex -S ssh://my-rex-studio ls
 ```
 
-Rex's SSH transport reaches the Unix socket. There is no separate port 7297
-listener or local forwarding daemon in this image. Configure the alias on each
-client machine. SSH authentication uses your Seqera profile key.
+Rex's direct SSH transport reaches the Unix socket. The Lua launcher instead
+keeps a client-side SSH TCP tunnel to `127.0.0.1:7297`, since deployed Connect
+gateways may not support Unix-socket forwarding. Both paths reach the same Rex
+server. Configure the alias on each client machine when using direct SSH.
+SSH authentication uses your Seqera profile key.
 
 ## Build and test locally
 
@@ -107,6 +109,35 @@ After this branch is published:
 Platform reads `.seqera/studio-config.yaml` and builds the adjacent Dockerfile.
 Starting a Studio incurs compute charges. This branch does not change an
 existing Studio or publish a container image automatically.
+
+## Lua command-palette actions
+
+Install the client-side launcher from this branch after publication:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/install.sh | sh
+```
+
+Set `TOWER_ACCESS_TOKEN` and `REX_STUDIO_WORKSPACE=org/workspace` in your local
+shell environment, then run `rex-studio doctor`. Do not put tokens in Lua
+configuration or the container image.
+
+Add the contents of [rex-actions.lua](rex-actions.lua) to your client Rex config,
+or save it locally and load it with `dofile("/absolute/path/rex-actions.lua")`.
+Use your configuration's source when the deployed config is managed.
+Run `rex config check` and `rex config reload` afterwards.
+
+The actions are **New Seqera Studio** and **List Seqera Studios**. New runs
+`rex-studio new`, which creates a private, SSH-enabled Studio from `rex-connect`,
+keeps its SSH tunnel running through launchd or systemd, and adds a local HTTP
+Rex host. The tunnel forwards to the private `127.0.0.1:7297` listener. This uses the
+same Rex server that listens on Connect's tool port and needs no OIDC
+integration in the native client. There is no second Rex process.
+
+Creating a Studio incurs compute charges. The launcher defaults to a 12-hour
+lifespan; use `rex-studio new NAME --lifespan HOURS` for a shorter session.
+The Lua actions run on the client, so no Platform token needs to be installed
+in the remote image. Use `bats tests/rex-studio.bats` to test the launcher.
 
 ## Runtime settings
 

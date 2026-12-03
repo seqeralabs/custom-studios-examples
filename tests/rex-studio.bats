@@ -90,7 +90,7 @@ fixture_seq() {
 
 # studio ID NAME STATUS [REVISION] [OWNER] [MESSAGE]
 studio() {
-  jq -nc --arg id "$1" --arg name "$2" --arg status "$3" --arg rev "${4:-rex}" \
+  jq -nc --arg id "$1" --arg name "$2" --arg status "$3" --arg rev "${4:-rex-connect}" \
     --argjson owner "${5:-42}" --arg msg "${6:-}" '{
       sessionId: $id, name: $name, workspaceId: 100,
       user: {id: $owner},
@@ -109,7 +109,7 @@ rex_host_endpoints() {
   jq -r --arg l "$1" '.hosts[].host | select(.label == $l) | .endpoints[]' "$STUB_STATE/rex-hosts.json"
 }
 
-@test "new creates an SSH-enabled Studio from the rex branch and wires a Rex host and session" {
+@test "new creates an SSH-enabled Studio from the rex-connect branch and wires a Rex host and session" {
   fixture POST '/studios?workspaceId=100&autoStart=true' '{"studio":{"sessionId":"6afaa755"}}'
   fixture_seq GET '/studios/6afaa755?workspaceId=100' \
     "$(studio 6afaa755 demo building | jq -c '.waveBuildUrl = "https://wave.test/b/1"')" \
@@ -122,7 +122,7 @@ rex_host_endpoints() {
   body=$(grep '^curl POST /studios?workspaceId=100&autoStart=true ' "$STUB_LOG" | cut -d' ' -f4-)
   [ "$(jq -c . <<<"$body")" = "$(jq -nc '{
     name: "demo", description: "Rex Studio created by rex-studio", computeEnvId: "ce-studio",
-    remoteConfig: {repository: "https://github.com/seqeralabs/custom-studios-examples", revision: "rex"},
+    remoteConfig: {repository: "https://github.com/seqeralabs/custom-studios-examples", revision: "rex-connect"},
     configuration: {lifespanHours: 12, sshEnabled: true}, isPrivate: true}')" ]
 
   [[ $output == *"https://wave.test/b/1"* ]]
@@ -153,7 +153,7 @@ rex_host_endpoints() {
 @test "new fails fast on a failed build, shows the message, and sets up nothing" {
   fixture POST '/studios?workspaceId=100&autoStart=true' '{"studio":{"sessionId":"6afaa755"}}'
   fixture_seq GET '/studios/6afaa755?workspaceId=100' \
-    "$(studio 6afaa755 demo buildFailed rex 42 'Unable to acquire AWS ECR authorization token')" \
+    "$(studio 6afaa755 demo buildFailed rex-connect 42 'Unable to acquire AWS ECR authorization token')" \
     "$(studio 6afaa755 demo running)"
 
   run "$BIN" new demo
@@ -330,9 +330,9 @@ rex_host_endpoints() {
   [ -n "$(rex_host_endpoints studio-demo)" ]
 }
 
-@test "ls shows only my Studios from the rex branch, with tunnel state" {
+@test "ls shows only my Studios from the rex-connect branch, with tunnel state" {
   studios_in_research "$(studio 6afaa755 demo running)" "$(studio 111 stopped-one stopped)" \
-    "$(studio 222 theirs running rex 7)" "$(studio 333 notebook running main)"
+    "$(studio 222 theirs running rex-connect 7)" "$(studio 333 notebook running main)"
   run "$BIN" sync
   listen_on "$PORT"
 

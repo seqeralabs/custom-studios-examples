@@ -1,5 +1,7 @@
 -- Seqera Studio actions for Rex. Paste into ~/.config/rex/init.lua, then run
--- `rex config reload`. Needs rex-studio on the PATH of your interactive shell.
+-- `rex config reload`. Needs this branch's rex-studio on your interactive PATH.
+-- The launcher creates the rex-connect image and tunnels its loopback port over SSH;
+-- the same remote server also serves HTTP on Connect's assigned tool port.
 
 local function shell_quote(s)
   return "'" .. string.gsub(s, "'", "'\\''") .. "'"

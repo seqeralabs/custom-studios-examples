@@ -1,12 +1,12 @@
 #!/bin/sh
 # Installs rex-studio to ~/.local/bin.
 #
-#   curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/install.sh | sh
 #
 # REX_STUDIO_URL overrides where the script is downloaded from.
 set -eu
 
-url=${REX_STUDIO_URL:-https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex/bin/rex-studio}
+url=${REX_STUDIO_URL:-https://raw.githubusercontent.com/seqeralabs/custom-studios-examples/rex-connect/bin/rex-studio}
 dir=$HOME/.local/bin
 missing=0
 

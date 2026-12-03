@@ -22,10 +22,18 @@ if [[ ! -O "$XDG_RUNTIME_DIR" ]]; then
 fi
 chmod 700 "$XDG_RUNTIME_DIR"
 
+# Deployed Connect SSH gateways support TCP forwarding but may reject Unix
+# socket forwarding. Keep one fixed loopback port for the Lua action's launcher.
+args=()
+if (( 10#$CONNECT_TOOL_PORT != 7297 )); then
+    args+=(--extra-listen http://127.0.0.1:7297)
+fi
+
 # Connect dials the tool on localhost. Only local Docker testing needs a
 # non-loopback bind; publish that container port on the host's loopback only.
 exec rex server run \
     --state-dir "${REX_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/rex}" \
     --extra-listen "http://${REX_HTTP_BIND:-127.0.0.1}:$CONNECT_TOOL_PORT" \
     --allow-anonymous \
+    "${args[@]}" \
     "$@"
