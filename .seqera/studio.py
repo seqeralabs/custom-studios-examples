@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import socketserver
 import signal
 import sqlite3
 import subprocess
@@ -22,6 +24,39 @@ import time
 # Used when OPENCODE_DATA_LINK is unset. It is on the Studio's own filesystem,
 # so only Studio checkpoints keep it.
 LOCAL_STORAGE = Path("/var/lib/opencode-studio/local")
+SSH_FORWARD_PORT = 4096
+
+
+class ForwardHandler(socketserver.BaseRequestHandler):
+    """Expose the Platform-selected tool port on a stable loopback port for SSH."""
+
+    def handle(self):
+        target_port = int(os.environ.get("CONNECT_TOOL_PORT", "3000"))
+        with socket.create_connection(("127.0.0.1", target_port), timeout=10) as upstream:
+            self.request.settimeout(None)
+            upstream.settimeout(None)
+            import threading
+
+            def relay(source, destination):
+                try:
+                    while chunk := source.recv(65536):
+                        destination.sendall(chunk)
+                except OSError:
+                    pass
+                try:
+                    destination.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+            forward = threading.Thread(target=relay, args=(self.request, upstream), daemon=True)
+            forward.start()
+            relay(upstream, self.request)
+            forward.join()
+
+
+class ForwardServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 def storage_root(env):
@@ -182,6 +217,9 @@ def main():
                 "Another OpenCode process is using this instance"
             ) from None
         database, snapshot, work = prepare(env, root, runtime)
+        forwarder = ForwardServer(("127.0.0.1", SSH_FORWARD_PORT), ForwardHandler)
+        forward_thread = __import__("threading").Thread(target=forwarder.serve_forever, daemon=True)
+        forward_thread.start()
         stop = False
 
         def request_stop(*_):
@@ -213,6 +251,8 @@ def main():
                     next_backup = time.monotonic() + interval
                 time.sleep(0.2)
         finally:
+            forwarder.shutdown()
+            forwarder.server_close()
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
                 try:

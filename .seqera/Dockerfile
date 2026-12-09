@@ -9,7 +9,7 @@ COPY --from=connect /usr/bin/connect-client /usr/bin/connect-client
 RUN /usr/bin/connect-client --install
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
-ARG OPENCODE_VERSION=2.0.23
+ARG OPENCODE_VERSION=2.5.0
 RUN npm install --global --ignore-scripts @opencode/cli-linux-x64-baseline@${OPENCODE_VERSION} \
     && ln -s /usr/local/lib/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode \
     && npm cache clean --force \

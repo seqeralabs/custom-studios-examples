@@ -4,16 +4,49 @@ Run [OpenCode v2](https://opencode.ai/v2/docs/) in Seqera Studios with its built
 
 > Each branch of [custom-studios-examples](https://github.com/seqeralabs/custom-studios-examples) contains a separate custom Studio. See `master` for the available examples.
 
+## Native Rune launcher
+
+Install `bin/opencode-studio` somewhere on your PATH. Set
+`TOWER_ACCESS_TOKEN`, then run `opencode-studio doctor`. Create a private
+Studio with SSH enabled:
+
+```sh
+opencode-studio new NAME --workspace ORG/WORKSPACE --compute-env NAME --lifespan 8
+```
+
+The launcher stores the server password in
+`~/.local/state/opencode-studio/password` with owner-only permissions. Use
+`opencode-studio connect NAME` to start/restart the SSH tunnel and print a new
+Rune pair link, or `opencode-studio pair NAME` to mint another single-use
+five-minute link. Paste the link into Rune's server-address field; don't share
+it. `opencode-studio stop NAME` stops the Studio and `rm NAME` deletes it
+after it has stopped. A single locally managed Studio is allowed at a time.
+
 ## Launch from Git Repository
 
 1. In Seqera Platform, select **Studios → Add Studio → Git repository**.
-2. Enter `https://github.com/seqeralabs/custom-studios-examples` and select branch **`codex/opencode`**.
+2. Enter `https://github.com/seqeralabs/custom-studios-examples` and select branch **`opencode-server`**.
 3. Select a compatible compute environment and configure the Studio image repository and push credentials if required.
 4. Under **Mount data**, select a dedicated, writable data link.
 5. Set `OPENCODE_DATA_LINK` to the displayed mount path, such as `/workspace/data/agent-state`.
 6. Set `OPENCODE_SERVER_PASSWORD` to a strong password through the runtime environment. Supply a model provider API key and optionally `OPENCODE_MODEL`. To authenticate Seqera MCP without forwarding an OAuth callback port, set `SEQERA_ACCESS_TOKEN` to your Seqera Platform personal access token.
 7. Keep the Studio **private**, then select **Add → Start**. Open the Studio and log into OpenCode with username **`opencode`** and your server password.
 8. In the web UI, choose **Projects → Add project**, select `/workspace/data/agent-state/opencode/work`, then create a session in that project.
+
+### Native desktop access over SSH
+
+The Studio runtime exposes its Platform-selected OpenCode port through stable
+loopback port `4096`. From the Mac, create an SSH local forward to
+`127.0.0.1:4096` using the Studio's SSH host and port shown by Platform:
+
+```sh
+ssh -N -L 14096:127.0.0.1:4096 -p SSH_PORT SSH_USER@SSH_HOST
+```
+
+Connect the OpenCode (Rune) desktop app to `http://127.0.0.1:14096` with
+username `opencode` and the configured server password. The TCP forward is
+required because the public Studio HTTPS endpoint is protected by Platform
+Connect/OIDC and native clients cannot complete that browser login.
 
 Data links must be selected in Platform; `studio-config.yaml` cannot declare them. When `OPENCODE_DATA_LINK` is set, startup refuses missing, unwritable or ordinary local paths unless local test mode is explicitly enabled.
 

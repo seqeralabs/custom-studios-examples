@@ -1,7 +1,11 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
+import socket
+import socketserver
+import threading
 import tempfile
 import unittest
 from unittest import mock
@@ -14,6 +18,33 @@ spec.loader.exec_module(studio)
 
 
 class StudioTests(unittest.TestCase):
+    def test_loopback_forwarder_relays_to_platform_tool_port(self):
+        class Echo(socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.sendall(self.request.recv(32))
+
+        target = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Echo)
+        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+        target_thread.start()
+        previous = os.environ.get("CONNECT_TOOL_PORT")
+        os.environ["CONNECT_TOOL_PORT"] = str(target.server_address[1])
+        forwarder = studio.ForwardServer(("127.0.0.1", 0), studio.ForwardHandler)
+        thread = threading.Thread(target=forwarder.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with socket.create_connection(forwarder.server_address, timeout=2) as client:
+                client.sendall(b"forwarded")
+                self.assertEqual(client.recv(32), b"forwarded")
+        finally:
+            forwarder.shutdown()
+            forwarder.server_close()
+            target.shutdown()
+            target.server_close()
+            if previous is None:
+                os.environ.pop("CONNECT_TOOL_PORT", None)
+            else:
+                os.environ["CONNECT_TOOL_PORT"] = previous
+
     def test_backup_includes_committed_wal_and_restores_in_new_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "persistent"

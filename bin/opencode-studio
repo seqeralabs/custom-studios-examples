@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Manage private Seqera Studios and SSH tunnels for OpenCode (Rune).
+set -euo pipefail
+api_base=${TOWER_API_ENDPOINT:-https://api.cloud.seqera.io}
+repo=${OPENCODE_STUDIO_REPO:-https://github.com/seqeralabs/custom-studios-examples}
+revision=${OPENCODE_STUDIO_REVISION:-opencode-server}
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/opencode-studio
+local_port=${OPENCODE_STUDIO_PORT:-14096}
+token=${TOWER_ACCESS_TOKEN:-${SEQERA_ACCESS_TOKEN:-}}
+die(){ echo "opencode-studio: $*" >&2; exit 1; }
+api(){ local method=$1 path=$2 body=${3:-}; if [[ -n $body ]]; then curl -fsS -X "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" "$api_base$path"; else curl -fsS -X "$method" -H "Authorization: Bearer $token" "$api_base$path"; fi; }
+require_token(){ [[ -n $token ]] || die 'set TOWER_ACCESS_TOKEN'; }
+usage(){ cat <<'EOF'
+opencode-studio new [NAME] [--workspace ORG/WS] [--compute-env NAME] [--lifespan HOURS]
+opencode-studio ls
+opencode-studio connect NAME
+opencode-studio pair NAME
+opencode-studio stop NAME
+opencode-studio rm NAME
+opencode-studio doctor
+opencode-studio help
+EOF
+}
+safe_name(){ [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die 'invalid Studio name'; }
+read_record(){ [[ -f $state_dir/studio.json ]] || die 'no locally managed Studio'; jq -c --arg n "$1" 'select(.name==$n or .id==$n)' "$state_dir/studio.json" || die "unknown Studio: $1"; }
+studio(){ local rec=$1; api GET "/studios/$(jq -r .id <<<"$rec")?workspaceId=$(jq -r .workspaceId <<<"$rec")"; }
+ssh_info(){ local obj=$1; jq -er '.sshDetails | [.host,(.port|tostring),.user] | @tsv' <<<"$obj"; }
+pair_link(){
+  local name=$1 rec obj pass code
+  rec=$(read_record "$name"); obj=$(studio "$rec")
+  [[ $(jq -r '.statusInfo.status' <<<"$obj") == running ]] || die 'Studio is not running'
+  pass=$(<"$state_dir/password")
+  code=$(curl -fsS -u "opencode:$pass" -X POST "http://127.0.0.1:$local_port/api/pair" | jq -er '.code')
+  printf 'http://127.0.0.1:%s/auth/connect/%s\n' "$local_port" "$code" | tee "$state_dir/pair-link"
+  if command -v pbcopy >/dev/null; then pbcopy < "$state_dir/pair-link" && echo 'Pair link copied to clipboard.'; fi
+}
+cmd_new(){
+  local name=opencode-$(date +%m%d-%H%M) ws='' ce='' hours=8
+  while (($#)); do case $1 in --workspace) ws=${2:?}; shift;; --compute-env) ce=${2:?}; shift;; --lifespan) hours=${2:?}; shift;; -*) die "unknown option $1";; *) name=$1;; esac; shift; done
+  safe_name "$name"; [[ $hours =~ ^[1-9][0-9]*$ ]] || die 'lifespan must be positive hours'
+  [[ -n $ws ]] || die 'pass --workspace ORG/WS'; [[ -n $ce ]] || die 'pass --compute-env NAME'; require_token
+  mkdir -p "$state_dir"; chmod 700 "$state_dir"
+  [[ ! -f $state_dir/studio.json ]] || die 'one locally managed Studio already exists'
+  local me wsid ce_json ceid password body result id
+  me=$(api GET /user-info | jq -er '.user.id')
+  wsid=$(api GET "/user/$me/workspaces" | jq -er --arg n "$ws" '.orgsAndWorkspaces[]|select((.orgName+"/"+.workspaceName)==$n)|.workspaceId')
+  ce_json=$(api GET "/compute-envs?workspaceId=$wsid&status=AVAILABLE")
+  ceid=$(jq -er --arg n "$ce" '[.computeEnvs[]|select(.name==$n)]|if length==1 then .[0].id else error("compute environment not uniquely available") end' <<<"$ce_json")
+  password=$(openssl rand -base64 36 | tr -d '=+/\n' | cut -c1-40)
+  (umask 077; printf %s "$password" > "$state_dir/password")
+  body=$(jq -nc --arg n "$name" --arg ce "$ceid" --arg repo "$repo" --arg rev "$revision" --arg pass "$password" --argjson hours "$hours" '{name:$n,description:"OpenCode v2 remote server",computeEnvId:$ce,remoteConfig:{repository:$repo,revision:$rev},configuration:{lifespanHours:$hours,sshEnabled:true,environment:{OPENCODE_SERVER_PASSWORD:$pass}},isPrivate:true}')
+  result=$(api POST "/studios?workspaceId=$wsid&autoStart=true" "$body")
+  id=$(jq -er '.studio.sessionId' <<<"$result")
+  jq -nc --arg id "$id" --arg name "$name" --arg wsid "$wsid" --arg ws "$ws" '{id:$id,name:$name,workspaceId:$wsid,workspace:$ws}' > "$state_dir/studio.json"
+  chmod 600 "$state_dir/studio.json"
+  echo "Created $name ($id); waiting for Studio to run…" >&2
+  wait_running "$name"
+  cmd_connect "$name"
+  echo "Username: opencode"
+  echo "Password stored at: $state_dir/password (read with: cat '$state_dir/password')"
+  pair_link "$name"
+  echo 'Paste the pair link into Rune’s server-address field.'
+}
+wait_running(){ local name=$1 rec obj status start=$SECONDS; rec=$(read_record "$name"); while :; do obj=$(studio "$rec"); status=$(jq -r '.statusInfo.status' <<<"$obj"); echo "$name: $status" >&2; [[ $status == running ]] && return; [[ $status == buildFailed || $status == errored ]] && die "Studio $status: $(jq -r '.statusInfo.message // ""' <<<"$obj")"; ((SECONDS-start < 1800)) || die 'timed out waiting for Studio'; sleep 10; done; }
+cmd_connect(){ local rec obj host port user pid pass; rec=$(read_record "$1"); obj=$(studio "$rec"); [[ $(jq -r '.statusInfo.status' <<<"$obj") == running ]] || die 'Studio is not running'; IFS=$'\t' read -r host port user < <(ssh_info "$obj"); mkdir -p "$state_dir"; chmod 700 "$state_dir"; pass=$(<"$state_dir/password"); if [[ -f $state_dir/tunnel.pid ]] && kill -0 "$(<"$state_dir/tunnel.pid")" 2>/dev/null && curl -fsS -u "opencode:$pass" -o /dev/null "http://127.0.0.1:$local_port/api/info"; then :; else ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -N -p "$port" -L "127.0.0.1:$local_port:127.0.0.1:4096" "$user@$host" >"$state_dir/tunnel.log" 2>&1 & pid=$!; echo "$pid" >"$state_dir/tunnel.pid"; for _ in {1..30}; do curl -fsS -u "opencode:$pass" -o /dev/null "http://127.0.0.1:$local_port/api/info" && break; sleep 1; done; curl -fsS -u "opencode:$pass" -o /dev/null "http://127.0.0.1:$local_port/api/info" || die "SSH tunnel failed; see $state_dir/tunnel.log"; fi; echo "Tunnel ready: http://127.0.0.1:$local_port"; }
+cmd_pair(){ cmd_connect "$1"; pair_link "$1"; }
+cmd_ls(){ require_token; if [[ -f $state_dir/studio.json ]]; then studio "$(cat "$state_dir/studio.json")" | jq '{name,status:.statusInfo.status,id:.sessionId,workspace:.workspaceName}'; else echo 'No locally managed Studio.'; fi; }
+cmd_stop(){ local rec; rec=$(read_record "$1"); api PUT "/studios/$(jq -r .id <<<"$rec")/stop?workspaceId=$(jq -r .workspaceId <<<"$rec")" '{}' >/dev/null; if [[ -f $state_dir/tunnel.pid ]]; then kill "$(<"$state_dir/tunnel.pid")" 2>/dev/null || true; rm -f "$state_dir/tunnel.pid"; fi; echo "Stop requested for $1."; }
+cmd_rm(){ local rec; rec=$(read_record "$1"); [[ $(jq -r '.statusInfo.status' < <(studio "$rec")) == stopped ]] || die 'stop Studio and wait until stopped before rm'; api DELETE "/studios/$(jq -r .id <<<"$rec")?workspaceId=$(jq -r .workspaceId <<<"$rec")" >/dev/null; rm -rf "$state_dir"; echo "Deleted $1 and local password state."; }
+cmd_doctor(){ local t; for t in curl jq ssh openssl; do command -v "$t" >/dev/null && echo "ok $t" || die "$t missing"; done; require_token; api GET /user-info | jq -e '.user.id' >/dev/null && echo 'ok Platform token'; }
+cmd=${1:-help}; (($#)) && shift
+case $cmd in new) cmd_new "$@";; ls) cmd_ls;; connect) (($#==1))||die 'connect NAME'; cmd_connect "$1"; pair_link "$1";; pair) (($#==1))||die 'pair NAME'; cmd_pair "$1";; stop) cmd_stop "$1";; rm) cmd_rm "$1";; doctor) cmd_doctor;; help|-h|--help) usage;; *) die "unknown command $cmd";; esac
