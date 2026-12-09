@@ -8,7 +8,7 @@ state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/opencode-studio
 local_port=${OPENCODE_STUDIO_PORT:-14096}
 token=${TOWER_ACCESS_TOKEN:-${SEQERA_ACCESS_TOKEN:-}}
 die(){ echo "opencode-studio: $*" >&2; exit 1; }
-api(){ local method=$1 path=$2 body=${3:-}; if [[ -n $body ]]; then curl -fsS -X "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" "$api_base$path"; else curl -fsS -X "$method" -H "Authorization: Bearer $token" "$api_base$path"; fi; }
+api(){ local method=$1 path=$2 body=${3:-}; if [[ -n $body ]]; then curl -fsS -X "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @- "$api_base$path" <<<"$body"; else curl -fsS -X "$method" -H "Authorization: Bearer $token" "$api_base$path"; fi; }
 require_token(){ [[ -n $token ]] || die 'set TOWER_ACCESS_TOKEN'; }
 usage(){ cat <<'EOF'
 opencode-studio new [NAME] [--workspace ORG/WS] [--compute-env NAME] [--lifespan HOURS]
@@ -26,14 +26,17 @@ read_record(){ [[ -f $state_dir/studio.json ]] || die 'no locally managed Studio
 studio(){ local rec=$1; api GET "/studios/$(jq -r .id <<<"$rec")?workspaceId=$(jq -r .workspaceId <<<"$rec")"; }
 ssh_info(){ local obj=$1; jq -er '.sshDetails | [.host,(.port|tostring),.user] | @tsv' <<<"$obj"; }
 pair_link(){
-  local name=$1 rec obj pass code
+  local name=$1 rec obj pass code auth_file
   rec=$(read_record "$name"); obj=$(studio "$rec")
   [[ $(jq -r '.statusInfo.status' <<<"$obj") == running ]] || die 'Studio is not running'
   pass=$(<"$state_dir/password")
-  code=$(curl -fsS -u "opencode:$pass" -X POST "http://127.0.0.1:$local_port/api/pair" | jq -er '.code')
+  auth_file=$(auth_config "$pass")
+  code=$(curl --config "$auth_file" -fsS -X POST "http://127.0.0.1:$local_port/api/pair" | jq -er '.code')
+  rm -f "$auth_file"
   printf 'http://127.0.0.1:%s/auth/connect/%s\n' "$local_port" "$code" | tee "$state_dir/pair-link"
   if command -v pbcopy >/dev/null; then pbcopy < "$state_dir/pair-link" && echo 'Pair link copied to clipboard.'; fi
 }
+auth_config(){ local file; file=$(mktemp "$state_dir/.curl-auth.XXXXXX"); chmod 600 "$file"; printf 'user = "opencode:%s"\n' "$1" >"$file"; printf '%s\n' "$file"; }
 cmd_new(){
   local name=opencode-$(date +%m%d-%H%M) ws='' ce='' hours=8
   while (($#)); do case $1 in --workspace) ws=${2:?}; shift;; --compute-env) ce=${2:?}; shift;; --lifespan) hours=${2:?}; shift;; -*) die "unknown option $1";; *) name=$1;; esac; shift; done
@@ -62,7 +65,7 @@ cmd_new(){
   echo 'Paste the pair link into Rune’s server-address field.'
 }
 wait_running(){ local name=$1 rec obj status start=$SECONDS; rec=$(read_record "$name"); while :; do obj=$(studio "$rec"); status=$(jq -r '.statusInfo.status' <<<"$obj"); echo "$name: $status" >&2; [[ $status == running ]] && return; [[ $status == buildFailed || $status == errored ]] && die "Studio $status: $(jq -r '.statusInfo.message // ""' <<<"$obj")"; ((SECONDS-start < 1800)) || die 'timed out waiting for Studio'; sleep 10; done; }
-cmd_connect(){ local rec obj host port user pid pass; rec=$(read_record "$1"); obj=$(studio "$rec"); [[ $(jq -r '.statusInfo.status' <<<"$obj") == running ]] || die 'Studio is not running'; IFS=$'\t' read -r host port user < <(ssh_info "$obj"); mkdir -p "$state_dir"; chmod 700 "$state_dir"; pass=$(<"$state_dir/password"); if [[ -f $state_dir/tunnel.pid ]] && kill -0 "$(<"$state_dir/tunnel.pid")" 2>/dev/null && curl -fsS -u "opencode:$pass" -o /dev/null "http://127.0.0.1:$local_port/api/info"; then :; else ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -N -p "$port" -L "127.0.0.1:$local_port:127.0.0.1:4096" "$user@$host" >"$state_dir/tunnel.log" 2>&1 & pid=$!; echo "$pid" >"$state_dir/tunnel.pid"; for _ in {1..30}; do curl -fsS -u "opencode:$pass" -o /dev/null "http://127.0.0.1:$local_port/api/info" && break; sleep 1; done; curl -fsS -u "opencode:$pass" -o /dev/null "http://127.0.0.1:$local_port/api/info" || die "SSH tunnel failed; see $state_dir/tunnel.log"; fi; echo "Tunnel ready: http://127.0.0.1:$local_port"; }
+cmd_connect(){ local rec obj host port user pid pass auth_file; rec=$(read_record "$1"); obj=$(studio "$rec"); [[ $(jq -r '.statusInfo.status' <<<"$obj") == running ]] || die 'Studio is not running'; IFS=$'\t' read -r host port user < <(ssh_info "$obj"); mkdir -p "$state_dir"; chmod 700 "$state_dir"; pass=$(<"$state_dir/password"); auth_file=$(auth_config "$pass"); if [[ -f $state_dir/tunnel.pid ]] && kill -0 "$(<"$state_dir/tunnel.pid")" 2>/dev/null && curl --config "$auth_file" -fsS -o /dev/null "http://127.0.0.1:$local_port/api/info"; then :; else ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -N -p "$port" -L "127.0.0.1:$local_port:127.0.0.1:4096" "$user@$host" >"$state_dir/tunnel.log" 2>&1 & pid=$!; echo "$pid" >"$state_dir/tunnel.pid"; for _ in {1..30}; do curl --config "$auth_file" -fsS -o /dev/null "http://127.0.0.1:$local_port/api/info" && break; sleep 1; done; curl --config "$auth_file" -fsS -o /dev/null "http://127.0.0.1:$local_port/api/info" || die "SSH tunnel failed; see $state_dir/tunnel.log"; fi; rm -f "$auth_file"; echo "Tunnel ready: http://127.0.0.1:$local_port"; }
 cmd_pair(){ cmd_connect "$1"; pair_link "$1"; }
 cmd_ls(){ require_token; if [[ -f $state_dir/studio.json ]]; then studio "$(cat "$state_dir/studio.json")" | jq '{name,status:.statusInfo.status,id:.sessionId,workspace:.workspaceName}'; else echo 'No locally managed Studio.'; fi; }
 cmd_stop(){ local rec; rec=$(read_record "$1"); api PUT "/studios/$(jq -r .id <<<"$rec")/stop?workspaceId=$(jq -r .workspaceId <<<"$rec")" '{}' >/dev/null; if [[ -f $state_dir/tunnel.pid ]]; then kill "$(<"$state_dir/tunnel.pid")" 2>/dev/null || true; rm -f "$state_dir/tunnel.pid"; fi; echo "Stop requested for $1."; }
