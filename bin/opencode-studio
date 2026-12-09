@@ -31,7 +31,7 @@ pair_link(){
   [[ $(jq -r '.statusInfo.status' <<<"$obj") == running ]] || die 'Studio is not running'
   pass=$(<"$state_dir/password")
   auth_file=$(auth_config "$pass")
-  code=$(curl --config "$auth_file" -fsS -X POST "http://127.0.0.1:$local_port/api/pair" | jq -er '.code')
+  code=$(curl --config "$auth_file" -fsS -X POST -H 'Connection: close' "http://127.0.0.1:$local_port/api/pair" | jq -er '.code')
   rm -f "$auth_file"
   printf 'http://127.0.0.1:%s/auth/connect/%s\n' "$local_port" "$code" | tee "$state_dir/pair-link"
   if command -v pbcopy >/dev/null; then pbcopy < "$state_dir/pair-link" && echo 'Pair link copied to clipboard.'; fi
