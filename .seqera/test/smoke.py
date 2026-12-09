@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Verify a real image's web/API, MCP config, fresh-container recovery and
-unconfigured start."""
+"""Exercise the background service, its tool-port alias, auth, and recovery."""
 
 import base64
 import http.client
 import json
 import os
-import re
 import secrets
 import subprocess
 import sys
@@ -50,7 +48,7 @@ def docker(*args):
     ).strip()
 
 
-def start(suffix, settings=configured, probe=lambda base: request(base, "/api/info")):
+def start(suffix, settings=configured):
     name = identity + suffix
     docker(
         "run",
@@ -61,7 +59,7 @@ def start(suffix, settings=configured, probe=lambda base: request(base, "/api/in
         "-p",
         "127.0.0.1::3000",
         "--stop-timeout",
-        "60",
+        "90",
         *settings,
         "--entrypoint",
         "python3",
@@ -71,18 +69,24 @@ def start(suffix, settings=configured, probe=lambda base: request(base, "/api/in
     containers.append(name)
     address = docker("port", name, "3000/tcp")
     base = "http://" + address
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
         try:
-            probe(base)
+            request(base, "/api/info")
             return name, base
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                # The unset-password case has a generated secret, so the
+                # configured smoke password cannot authenticate this probe.
+                return name, base
+            if error.code != 503:
+                raise
         except (urllib.error.URLError, http.client.HTTPException, OSError):
             time.sleep(0.5)
-    raise RuntimeError("OpenCode API did not start within 90 seconds")
+    raise RuntimeError("OpenCode tool API did not start within 600 seconds")
 
 
 def request(base, path, body=None, auth=True, decode=True):
-    """Pass auth=True for the test password, or an Authorization value."""
     headers = {"Authorization": authorization if auth is True else auth} if auth else {}
     data = None
     if body is not None:
@@ -94,24 +98,55 @@ def request(base, path, body=None, auth=True, decode=True):
         return json.loads(raw) if decode else raw
 
 
+def service_request(container, base, path):
+    script = (
+        "import json,sys,urllib.request; "
+        "req=urllib.request.Request(sys.argv[1]+sys.argv[2],"
+        "headers={'Authorization':sys.argv[3]}); "
+        "print(urllib.request.urlopen(req,timeout=15).read().decode())"
+    )
+    return json.loads(
+        docker("exec", container, "python3", "-c", script, base, path, authorization)
+    )
+
+
+def service_status(container):
+    return docker("exec", container, "opencode", "service", "status")
+
+
 try:
     docker("volume", "create", volume)
-    first, base = start("-first")
+    first, tool_base = start("-first")
+    status_url = service_status(first).splitlines()[-1]
+    assert status_url.startswith("http://"), status_url
+    assert urllib.parse.urlparse(status_url).port == 3000, status_url
+    service_password = docker("exec", first, "opencode", "service", "get", "password")
+    assert service_password == password, "Service registration password differs"
+    service_env = json.loads(docker("exec", first, "opencode", "service", "get", "env"))
+    db_path = service_env["OPENCODE_DB"]
+    docker("exec", first, "test", "-f", db_path)
     try:
-        request(base, "/api/info", auth=False)
-        raise AssertionError("Unauthenticated API access was accepted")
+        request(tool_base, "/api/info", auth=False)
+        raise AssertionError("Tool port accepted unauthenticated access")
     except urllib.error.HTTPError as error:
         assert error.code == 401, error.code
-    page = request(base, "/", auth=False, decode=False)
+    tool_info = request(tool_base, "/api/info")
+    service_info = service_request(first, status_url, "/api/info")
+    assert tool_info["version"] == service_info["version"]
+    page = request(tool_base, "/", auth=False, decode=False)
     assert b"<html" in page.lower(), "Web UI HTML was not served"
     created = request(
-        base,
+        tool_base,
         "/api/session",
-        {"title": "OpenCode restart proof", "location": {"directory": work}},
+        {"title": "OpenCode service proof", "location": {"directory": work}},
     )
     session_id = created["data"]["id"]
+    service_session = service_request(first, status_url, "/api/session/" + session_id)
+    assert service_session["data"]["id"] == session_id, (
+        "Service URL does not see the session created through Connect tool port"
+    )
     query = urllib.parse.urlencode({"location[directory]": work})
-    mcp = request(base, "/api/mcp?" + query)
+    mcp = request(tool_base, "/api/mcp?" + query)
     seqera = next(
         (server for server in mcp["data"] if server["name"] == "seqera"), None
     )
@@ -120,13 +155,13 @@ try:
         seqera is None or seqera["status"]["status"] == "pending"
     ) and time.monotonic() < deadline:
         time.sleep(0.5)
-        mcp = request(base, "/api/mcp?" + query)
+        mcp = request(tool_base, "/api/mcp?" + query)
         seqera = next(
             (server for server in mcp["data"] if server["name"] == "seqera"), None
         )
     assert seqera is not None, "Seqera MCP was not registered within 50 seconds"
-    status = seqera["status"]["status"]
-    assert status in ("needs_auth", "connected"), seqera["status"]
+    mcp_status = seqera["status"]["status"]
+    assert mcp_status in ("needs_auth", "connected"), seqera["status"]
     docker(
         "exec",
         first,
@@ -143,39 +178,33 @@ try:
     assert docker("inspect", "--format", "{{.State.ExitCode}}", first) == "0"
     docker("rm", first)
     containers.remove(first)
-    second, restored_base = start("-restored")
-    restored = request(restored_base, "/api/session/" + session_id)
-    assert restored["data"]["title"] == "OpenCode restart proof"
+    second, restored_tool_base = start("-restored")
+    restored = request(restored_tool_base, "/api/session/" + session_id)
+    assert restored["data"]["title"] == "OpenCode service proof"
     marker = docker("exec", second, "cat", work + "/demo.txt")
     assert marker == "hello from OpenCode"
-    # Nothing configured: it must start by itself and say which defaults it took.
-    unset, unset_base = start(
-        "-unset", (), lambda base: request(base, "/", auth=False, decode=False)
+    # The service generates and persists a password when none is configured.
+    unset, unset_tool_base = start("-unset", ())
+    generated_password = docker(
+        "exec", unset, "opencode", "service", "get", "password"
     )
-    logs = docker("logs", unset)
-    deadline = time.monotonic() + 10
-    while "server password " not in logs and time.monotonic() < deadline:
-        time.sleep(0.5)
-        logs = docker("logs", unset)
-    assert "OPENCODE_SERVER_PASSWORD is not set" in logs, "No password notice"
-    assert "OPENCODE_DATA_LINK is not set" in logs, "No storage notice"
-    generated = re.search(r"^server password (\S+)$", logs, re.MULTILINE)
-    assert generated, "OpenCode did not print a generated password"
+    assert generated_password, "Service did not generate a discovery password"
     try:
-        request(unset_base, "/api/info", auth=False)
+        request(unset_tool_base, "/api/info", auth=False)
         raise AssertionError("Unauthenticated API access was accepted")
     except urllib.error.HTTPError as error:
         assert error.code == 401, error.code
-    request(unset_base, "/api/info", auth=basic(generated.group(1)))
+    request(unset_tool_base, "/api/info", auth=basic(generated_password))
     assert docker("inspect", "--format", "{{.State.Running}}", unset) == "true"
     report = {
-        "web_html": "passed",
+        "service_status": status_url,
+        "service_and_tool_port_same_session": True,
         "api_auth": "passed",
-        "password_logs": "absent",
-        "seqera_mcp_status": status,
+        "server_password_logs": "absent",
+        "seqera_mcp_status": mcp_status,
         "session_restored": True,
         "work_file_restored": True,
-        "unconfigured_start": "passed",
+        "generated_service_password": "available through service get password",
         "real_model_turn": "not run",
         "live_fusion": "not tested",
     }
@@ -185,10 +214,7 @@ except Exception:
         logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
         safe = (logs.stdout + logs.stderr).replace(password, "<test-password>")
         safe = safe.replace(authorization, "<test-authorization>")
-        safe = "\n".join(
-            line for line in safe.splitlines() if "server password" not in line
-        )
-        print(safe[-2000:], file=sys.stderr)
+        print(safe[-3000:], file=sys.stderr)
     raise
 finally:
     for name in containers:

@@ -4,7 +4,12 @@ Run [OpenCode v2](https://opencode.ai/v2/docs/) in Seqera Studios with its built
 
 > Each branch of [custom-studios-examples](https://github.com/seqeralabs/custom-studios-examples) contains a separate custom Studio. See `master` for the available examples.
 
-## Native Rune launcher
+## Connect Rune with Add SSH server
+
+The Studio starts OpenCode's background service automatically. Platform's web
+UI and Rune's native SSH connection reach that same server. Rune discovers the
+service URL and password over SSH, then opens its own local tunnel; no pair
+links or manually started service are needed.
 
 Install `bin/opencode-studio` somewhere on your PATH. Set
 `TOWER_ACCESS_TOKEN`, then run `opencode-studio doctor`. Create a private
@@ -14,13 +19,14 @@ Studio with SSH enabled:
 opencode-studio new NAME --workspace ORG/WORKSPACE --compute-env NAME --lifespan 8
 ```
 
-The launcher stores the server password in
-`~/.local/state/opencode-studio/password` with owner-only permissions. Use
-`opencode-studio connect NAME` to start/restart the SSH tunnel and print a new
-Rune pair link, or `opencode-studio pair NAME` to mint another single-use
-five-minute link. Paste the link into Rune's server-address field; don't share
-it. `opencode-studio stop NAME` stops the Studio and `rm NAME` deletes it
-after it has stopped. A single locally managed Studio is allowed at a time.
+When the Studio is running, `new` prints and copies the SSH command. In Rune,
+choose **Add SSH server** and paste it into **Host or SSH command**. Use
+`opencode-studio ssh-command NAME` to print and copy it again. The `-l`
+option is required because Platform SSH usernames contain `@`.
+
+Use `opencode-studio ls` to inspect managed Studios, `stop NAME` to stop one,
+or `rm NAME` to delete one after it has stopped. The launcher does not manage
+passwords; Rune retrieves the service password through SSH discovery.
 
 ## Launch from Git Repository
 
@@ -33,20 +39,13 @@ after it has stopped. A single locally managed Studio is allowed at a time.
 7. Keep the Studio **private**, then select **Add → Start**. Open the Studio and log into OpenCode with username **`opencode`** and your server password.
 8. In the web UI, choose **Projects → Add project**, select `/workspace/data/agent-state/opencode/work`, then create a session in that project.
 
-### Native desktop access over SSH
+### SSH service discovery
 
-The Studio runtime exposes its Platform-selected OpenCode port through stable
-loopback port `4096`. From the Mac, create an SSH local forward to
-`127.0.0.1:4096` using the Studio's SSH host and port shown by Platform:
-
-```sh
-ssh -N -L 14096:127.0.0.1:4096 -p SSH_PORT SSH_USER@SSH_HOST
-```
-
-Connect the OpenCode (Rune) desktop app to `http://127.0.0.1:14096` with
-username `opencode` and the configured server password. The TCP forward is
-required because the public Studio HTTPS endpoint is protected by Platform
-Connect/OIDC and native clients cannot complete that browser login.
+Rune runs `opencode service status` over SSH. The container's `opencode`
+wrapper restores the service's `XDG_*` and database paths for SSH commands,
+so status and password lookup address the daemon started by the Studio runtime.
+The service binds to Platform's `CONNECT_TOOL_PORT`, so its SSH-discovered URL
+and the Platform web UI reach the same server process.
 
 Data links must be selected in Platform; `studio-config.yaml` cannot declare them. When `OPENCODE_DATA_LINK` is set, startup refuses missing, unwritable or ordinary local paths unless local test mode is explicitly enabled.
 
@@ -54,7 +53,9 @@ Data links must be selected in Platform; `studio-config.yaml` cannot declare the
 
 Steps 4 to 6 are optional. The Studio also starts with nothing set, for example from a Studio template, and its startup log says which defaults it took.
 
-- **No `OPENCODE_SERVER_PASSWORD`.** OpenCode has no mode without a login. It generates a password on every start and prints it in the Studio logs as `server password <password>`. Copy it from the logs into OpenCode's **Password** field and select **Connect**. You give up a fixed password of your own that stays out of the logs: the generated one changes on every start, and anyone who can read the Studio's logs can read it. Seqera Platform still decides who can open the Studio, so keep it **private**.
+- **No `OPENCODE_SERVER_PASSWORD`.** The service generates and stores a
+  password in its owner-only service configuration. Rune retrieves it through
+  SSH discovery; the password is not printed in Studio logs.
 - **No `OPENCODE_DATA_LINK`.** Work files, config and database backups are kept in `/var/lib/opencode-studio/local/<instance>/` inside the Studio, in the layout shown under [Persistence](#persistence). You give up storage that outlives the Studio: only [Studio checkpoints](https://docs.seqera.io/platform-cloud/studios/managing) keep these files. Stopping and starting the same Studio brings them back as of its latest checkpoint, which Platform updates every five minutes and on stop, so an abrupt end can lose the newest changes. A Studio launched afresh starts empty, and nothing is written to a data link. Platform stores the checkpoints, which then hold these files and the session database, in the compute environment's work directory under `.studios/checkpoints`: restrict access to that storage as you would to a data link.
 
 ## Configuration
@@ -63,7 +64,7 @@ Steps 4 to 6 are optional. The Studio also starts with nothing set, for example 
 |----------|---------|---------|
 | `OPENCODE_DATA_LINK` | Unset: storage inside the Studio | Existing writable data-link path beneath `/workspace/data` |
 | `OPENCODE_INSTANCE` | `opencode` | Separate directory for each independent Studio |
-| `OPENCODE_SERVER_PASSWORD` | Unset: generated on each start and printed in the logs | OpenCode web/API password |
+| `OPENCODE_SERVER_PASSWORD` | Unset: generated and stored by the service | Optional fixed web/API password |
 | `SEQERA_ACCESS_TOKEN` | Unset | Seqera MCP bearer token; otherwise OpenCode uses OAuth |
 | `OPENCODE_MODEL` | OpenCode default | Provider/model ID; overrides the persisted model at launch |
 | `OPENAI_API_KEY` | Unset | OpenAI model access |
@@ -133,13 +134,14 @@ An image build or local test does not prove this live acceptance check passed.
 
 ```bash
 python3 -m unittest discover -s .seqera/test -v
+bats bin/test/opencode-studio.bats
 docker build --platform=linux/amd64 \
   --build-arg CONNECT_CLIENT_VERSION=0.15 \
   -t opencode-studio .seqera
 python3 .seqera/test/smoke.py opencode-studio
 ```
 
-The unit tests cover WAL backup/restoration, failed-backup preservation, local database recovery, mount validation, the defaults for unset inputs and user-config preservation. The container smoke test checks web HTML, API authentication, Seqera MCP registration, password-free logs, and session/file recovery in a fresh container. It then starts a container with nothing set and logs in with the password OpenCode generated. It uses a generated test password and makes no model requests. Seqera MCP authorization and live Fusion storage still require the Studio acceptance check above.
+The unit tests cover WAL backup/restoration, failed-backup preservation, local database recovery, mount validation, service environment sharing, and status detection. Bats tests use stubbed Platform APIs to verify private SSH Studio creation and the exact Rune SSH command. The Docker smoke test confirms the service is running, both the service URL and Connect tool port see the same session, authentication is enforced, the SQLite snapshot restores, and an unset password is generated without appearing in logs. It makes no model requests. Seqera MCP authorization and live Fusion storage still require the Studio acceptance check above.
 
 Create a private environment file **outside this repository** containing `OPENCODE_SERVER_PASSWORD` and any provider keys. Start a local preview:
 

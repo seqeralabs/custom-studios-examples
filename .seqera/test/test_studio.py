@@ -1,12 +1,12 @@
 import importlib.util
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
 import sqlite3
-import socket
-import socketserver
-import threading
+import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -18,32 +18,76 @@ spec.loader.exec_module(studio)
 
 
 class StudioTests(unittest.TestCase):
-    def test_loopback_forwarder_relays_to_platform_tool_port(self):
-        class Echo(socketserver.BaseRequestHandler):
-            def handle(self):
-                self.request.sendall(self.request.recv(32))
+    def test_ssh_cli_environment_uses_service_database_without_persisting_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runtime" / "opencode-studio.env"
+            env = {
+                "XDG_CONFIG_HOME": "/persistent/config with spaces",
+                "XDG_STATE_HOME": "/local/state",
+                "OPENCODE_DB": "/local/data/opencode.db",
+                "OPENCODE_SERVER_PASSWORD": "server-secret",
+                "SEQERA_ACCESS_TOKEN": "must-not-be-written",
+            }
+            studio.write_cli_environment(env, path)
+            content = path.read_text()
+            self.assertIn("export XDG_CONFIG_HOME='/persistent/config with spaces'", content)
+            self.assertIn("export OPENCODE_DB=/local/data/opencode.db", content)
+            self.assertIn("export OPENCODE_SERVER_PASSWORD=server-secret", content)
+            self.assertNotIn("must-not-be-written", content)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-        target = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Echo)
-        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
-        target_thread.start()
-        previous = os.environ.get("CONNECT_TOOL_PORT")
-        os.environ["CONNECT_TOOL_PORT"] = str(target.server_address[1])
-        forwarder = studio.ForwardServer(("127.0.0.1", 0), studio.ForwardHandler)
-        thread = threading.Thread(target=forwarder.serve_forever, daemon=True)
+    def test_service_status_is_running_only_with_a_discovery_url(self):
+        running = subprocess.CompletedProcess(
+            ["opencode", "service", "status"], 0, "http://0.0.0.0:3000\n", ""
+        )
+        stopped = subprocess.CompletedProcess(
+            ["opencode", "service", "status"], 0, "stopped\n", ""
+        )
+        failed = subprocess.CompletedProcess(
+            ["opencode", "service", "status"], 1, "", "service failed"
+        )
+        self.assertTrue(studio.service_is_running(running))
+        self.assertFalse(studio.service_is_running(stopped))
+        self.assertFalse(studio.service_is_running(failed))
+
+    def test_service_configuration_accepts_values_starting_with_a_dash(self):
+        env = {
+            "XDG_STATE_HOME": "/runtime/state",
+            "OPENCODE_SERVER_PASSWORD": "-leading-dash-password",
+        }
+        success = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(studio, "service_command", return_value=success) as command:
+            studio.configure_service(env, Path("/work"), 3000)
+        calls = [call.args[0] for call in command.call_args_list]
+        self.assertIn(["set", "hostname", "--", "0.0.0.0"], calls)
+        self.assertIn(["set", "port", "--", "3000"], calls)
+        self.assertIn(
+            ["set", "password", "--", "-leading-dash-password"], calls
+        )
+
+    def test_service_readiness_waits_past_startup_503(self):
+        response = {"status": 503}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(response["status"])
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            with socket.create_connection(forwarder.server_address, timeout=2) as client:
-                client.sendall(b"forwarded")
-                self.assertEqual(client.recv(32), b"forwarded")
+            port = server.server_address[1]
+            self.assertFalse(studio.service_api_is_ready(port))
+            response["status"] = 401
+            self.assertTrue(studio.service_api_is_ready(port))
         finally:
-            forwarder.shutdown()
-            forwarder.server_close()
-            target.shutdown()
-            target.server_close()
-            if previous is None:
-                os.environ.pop("CONNECT_TOOL_PORT", None)
-            else:
-                os.environ["CONNECT_TOOL_PORT"] = previous
+            server.shutdown()
+            thread.join()
+            server.server_close()
 
     def test_backup_includes_committed_wal_and_restores_in_new_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,9 +183,11 @@ class StudioTests(unittest.TestCase):
 
     def test_notices_explain_each_default_only_when_its_input_is_unset(self):
         root = Path("/somewhere/opencode")
-        password, storage = studio.default_notices({}, root)
-        self.assertIn("OPENCODE_SERVER_PASSWORD is not set", password)
-        self.assertIn("server password", password)
+        notices = studio.default_notices({}, root)
+        self.assertIn("OPENCODE_SERVER_PASSWORD is not set", notices[0])
+        self.assertIn("service generates and stores", notices[0])
+        self.assertNotIn("server password", notices[0])
+        storage = notices[1]
         self.assertIn("OPENCODE_DATA_LINK is not set", storage)
         self.assertIn(str(root), storage)
         self.assertIn("checkpoints", storage)

@@ -6,13 +6,14 @@ Without a data link, everything stays on the Studio's own filesystem.
 
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import socket
-import socketserver
 import signal
 import sqlite3
 import subprocess
@@ -24,39 +25,7 @@ import time
 # Used when OPENCODE_DATA_LINK is unset. It is on the Studio's own filesystem,
 # so only Studio checkpoints keep it.
 LOCAL_STORAGE = Path("/var/lib/opencode-studio/local")
-SSH_FORWARD_PORT = 4096
-
-
-class ForwardHandler(socketserver.BaseRequestHandler):
-    """Expose the Platform-selected tool port on a stable loopback port for SSH."""
-
-    def handle(self):
-        target_port = int(os.environ.get("CONNECT_TOOL_PORT", "3000"))
-        with socket.create_connection(("127.0.0.1", target_port), timeout=10) as upstream:
-            self.request.settimeout(None)
-            upstream.settimeout(None)
-            import threading
-
-            def relay(source, destination):
-                try:
-                    while chunk := source.recv(65536):
-                        destination.sendall(chunk)
-                except OSError:
-                    pass
-                try:
-                    destination.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass
-
-            forward = threading.Thread(target=relay, args=(self.request, upstream), daemon=True)
-            forward.start()
-            relay(upstream, self.request)
-            forward.join()
-
-
-class ForwardServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
+CLI_ENV_FILE = Path("/run/opencode-studio.env")
 
 
 def storage_root(env):
@@ -168,19 +137,158 @@ def prepare(env, root, runtime):
     return database, snapshot, work
 
 
+def write_cli_environment(env, path=CLI_ENV_FILE):
+    """Make the same service and database configuration visible to SSH CLI calls."""
+    keys = (
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "OPENCODE_DB",
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_SERVER_PASSWORD",
+    )
+    values = {key: env[key] for key in keys if env.get(key)}
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd, pending = tempfile.mkstemp(prefix=".opencode-studio-env-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as output:
+            for key, value in values.items():
+                output.write(f"export {key}={shlex.quote(value)}\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(pending, 0o600)
+        os.replace(pending, path)
+    finally:
+        Path(pending).unlink(missing_ok=True)
+
+
+def service_command(arguments, env, cwd, timeout=180):
+    """Run an OpenCode service command without leaking its output to Studio logs."""
+    return subprocess.run(
+        ["opencode", "service", *arguments],
+        cwd=cwd,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def service_is_running(result):
+    """OpenCode service status prints its URL only while the daemon is running."""
+    return result.returncode == 0 and "http://" in result.stdout.lower()
+
+
+def service_port_is_open(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def service_api_is_ready(port):
+    """Distinguish a listening socket from OpenCode's 503 startup response."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", "/api/info")
+        return connection.getresponse().status in (200, 401)
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def configure_service(env, work, port):
+    """Persist service settings so both studio.py and SSH login shells find it."""
+    settings = [
+        ("hostname", "0.0.0.0"),
+        ("port", str(port)),
+    ]
+    for key, value in settings:
+        result = service_command(["set", key, "--", value], env, work)
+        if result.returncode:
+            raise RuntimeError(f"OpenCode service could not configure {key}")
+    service_env = (
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "OPENCODE_DB",
+        "OPENCODE_CONFIG_CONTENT",
+        "SEQERA_ACCESS_TOKEN",
+        "OPENCODE_MODEL",
+    )
+    for key in service_env:
+        if env.get(key):
+            result = service_command(["set", "env", key, "--", env[key]], env, work)
+            if result.returncode:
+                raise RuntimeError(f"OpenCode service could not configure {key}")
+    password = env.get("OPENCODE_SERVER_PASSWORD")
+    if password:
+        result = service_command(["set", "password", "--", password], env, work)
+        if result.returncode:
+            raise RuntimeError("OpenCode service could not configure its password")
+
+
+def start_service(env, work, port, timeout=600):
+    configure_service(env, work, port)
+    started = service_command(["start"], env, work, timeout=timeout)
+    if started.returncode:
+        # OpenCode 2.5 can exceed its own startup watchdog under amd64
+        # emulation. It may leave the managed process running after returning
+        # a timeout; keep supervising it instead of tearing it down.
+        print(
+            "OpenCode service start did not confirm readiness; checking its managed process",
+            file=sys.stderr,
+            flush=True,
+        )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status = service_command(["status"], env, work, timeout=120)
+        except subprocess.TimeoutExpired:
+            status = subprocess.CompletedProcess(
+                ["opencode", "service", "status"], 1, "", "status timed out"
+            )
+        if (
+            service_is_running(status)
+            and service_port_is_open(port)
+            and service_api_is_ready(port)
+        ):
+            return
+        time.sleep(10)
+    raise RuntimeError("OpenCode background service did not become API-ready")
+
+
+def stop_service(env, work):
+    try:
+        result = service_command(["stop"], env, work, timeout=120)
+        if result.returncode:
+            print("OpenCode service stop returned a failure", file=sys.stderr, flush=True)
+    except (OSError, subprocess.TimeoutExpired):
+        print("OpenCode service stop did not complete", file=sys.stderr, flush=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            status = service_command(["status"], env, work, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if not service_is_running(status):
+            return
+        time.sleep(1)
+    print("OpenCode service still reports running after stop", file=sys.stderr, flush=True)
+
+
 def default_notices(env, root):
     """Say which defaults apply to unset inputs, and what each one costs."""
     notices = []
-    # OpenCode has no mode without a login: it reads either variable, and
-    # otherwise generates a password and prints it.
     if not (env.get("OPENCODE_SERVER_PASSWORD") or env.get("OPENCODE_PASSWORD")):
         notices.append(
-            "OPENCODE_SERVER_PASSWORD is not set. OpenCode generates a login "
-            "password for this start and prints it below as 'server password "
-            "<password>'. Enter it when OpenCode asks for a password. It "
-            "changes on every start, and anyone who can read these logs can "
-            "read it. Set OPENCODE_SERVER_PASSWORD for a fixed password that "
-            "stays out of the logs."
+            "OPENCODE_SERVER_PASSWORD is not set. OpenCode's background "
+            "service generates and stores a password for Rune's SSH discovery."
         )
     if not env.get("OPENCODE_DATA_LINK"):
         notices.append(
@@ -217,9 +325,6 @@ def main():
                 "Another OpenCode process is using this instance"
             ) from None
         database, snapshot, work = prepare(env, root, runtime)
-        forwarder = ForwardServer(("127.0.0.1", SSH_FORWARD_PORT), ForwardHandler)
-        forward_thread = __import__("threading").Thread(target=forwarder.serve_forever, daemon=True)
-        forward_thread.start()
         stop = False
 
         def request_stop(*_):
@@ -228,16 +333,14 @@ def main():
 
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
-        child = subprocess.Popen(
-            ["opencode", "serve", "--hostname", "0.0.0.0", "--port", str(port)],
-            cwd=work,
-            env=env,
-            start_new_session=True,
-        )
+        write_cli_environment(env)
         next_backup = time.monotonic() + interval
+        next_status_check = time.monotonic() + 60
         backup_failed = False
+        service_failed = False
         try:
-            while child.poll() is None and not stop:
+            start_service(env, work, port)
+            while not stop:
                 if time.monotonic() >= next_backup:
                     try:
                         if backup_database(database, snapshot):
@@ -249,17 +352,28 @@ def main():
                             flush=True,
                         )
                     next_backup = time.monotonic() + interval
+                if time.monotonic() >= next_status_check:
+                    try:
+                        status = service_command(["status"], env, work, timeout=60)
+                    except subprocess.TimeoutExpired:
+                        status = subprocess.CompletedProcess(
+                            ["opencode", "service", "status"], 1, "", "status timed out"
+                        )
+                    if not service_is_running(status):
+                        print("OpenCode background service stopped unexpectedly", file=sys.stderr, flush=True)
+                        service_failed = True
+                        break
+                    next_status_check = time.monotonic() + 60
                 time.sleep(0.2)
         finally:
-            forwarder.shutdown()
-            forwarder.server_close()
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
-                try:
-                    child.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+            try:
+                stop_service(env, work)
+            except Exception as error:
+                print(
+                    f"OpenCode service cleanup failed: {type(error).__name__}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             try:
                 if backup_database(database, snapshot):
                     print("Final OpenCode database backup saved", flush=True)
@@ -270,7 +384,7 @@ def main():
                     flush=True,
                 )
                 backup_failed = True
-        return 1 if backup_failed else (0 if stop else child.returncode)
+        return 1 if backup_failed or service_failed else 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ -r /run/opencode-studio.env ]; then
+  set -a
+  . /run/opencode-studio.env
+  set +a
+fi
+exec /usr/local/bin/opencode-real "$@"

@@ -11,11 +11,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 ARG OPENCODE_VERSION=2.5.0
 RUN npm install --global --ignore-scripts @opencode/cli-linux-x64-baseline@${OPENCODE_VERSION} \
-    && ln -s /usr/local/lib/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode \
+    && ln -s /usr/local/lib/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode-real \
     && npm cache clean --force \
-    && opencode --version
+    && opencode-real --version
 WORKDIR /app
 COPY studio.py opencode.json ./
+COPY opencode-wrapper /usr/local/bin/opencode-wrapper
+RUN chmod 0755 /usr/local/bin/opencode-wrapper && ln -sf /usr/local/bin/opencode-wrapper /usr/local/bin/opencode
 ENV CONNECT_TOOL_PORT=3000 OPENCODE_INSTANCE=opencode OPENCODE_BACKUP_INTERVAL=60
 EXPOSE 3000
 ENTRYPOINT ["/usr/bin/connect-client", "--entrypoint"]
