@@ -33,7 +33,9 @@ pair_link(){
   auth_file=$(auth_config "$pass")
   code=$(curl --config "$auth_file" -fsS -X POST -H 'Connection: close' "http://127.0.0.1:$local_port/api/pair" | jq -er '.code')
   rm -f "$auth_file"
-  printf 'http://127.0.0.1:%s/auth/connect/%s\n' "$local_port" "$code" | tee "$state_dir/pair-link"
+  printf 'http://127.0.0.1:%s/auth/connect/%s\n' "$local_port" "$code" > "$state_dir/pair-link"
+  chmod 600 "$state_dir/pair-link"
+  cat "$state_dir/pair-link"
   if command -v pbcopy >/dev/null; then pbcopy < "$state_dir/pair-link" && echo 'Pair link copied to clipboard.'; fi
 }
 auth_config(){ local file; file=$(mktemp "$state_dir/.curl-auth.XXXXXX"); chmod 600 "$file"; printf 'user = "opencode:%s"\n' "$1" >"$file"; printf '%s\n' "$file"; }
