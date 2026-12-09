@@ -72,7 +72,7 @@ Steps 4 to 6 are optional. The Studio also starts with nothing set, for example 
 | `OPENCODE_BACKUP_INTERVAL` | `60` | Seconds between database backups; minimum 5 |
 | `CONNECT_TOOL_PORT` | Set by Platform | Web/API port; 3000 for local tests |
 
-OpenCode **2.0.23**, Node.js **22.22.3** and Connect **0.15** are pinned in the Dockerfile. Use the runtime environment or OpenCode's provider connection UI for credentials. Keep secrets outside the build context and version control. The agent has access to the container environment and mounted files; only trusted users should access this Studio.
+OpenCode **2.5.0**, Node.js **22.22.3** and Connect **0.15** are pinned in the Dockerfile. Use the runtime environment or OpenCode's provider connection UI for credentials. Keep secrets outside the build context and version control. The agent has access to the container environment and mounted files; only trusted users should access this Studio.
 
 ## Seqera MCP
 
