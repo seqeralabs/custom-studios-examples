@@ -40,10 +40,6 @@ record_files(){
 }
 read_record(){
   local want=$1 file record
-  if [[ -f $state_dir/studio.json ]]; then
-    record=$(jq -c --arg n "$want" 'select(.name==$n or .id==$n)' "$state_dir/studio.json" 2>/dev/null || true)
-    [[ -n $record ]] && { printf '%s\n' "$record"; return 0; }
-  fi
   while IFS= read -r file; do
     [[ -f $file ]] || continue
     record=$(jq -c --arg n "$want" 'select(.name==$n or .id==$n)' "$file" 2>/dev/null || true)
@@ -85,7 +81,8 @@ ssh_command(){
   if command -v pbcopy >/dev/null; then printf '%s' "$command" | pbcopy; fi
 }
 cmd_new(){
-  local name=opencode-$(date +%m%d-%H%M) ws='' ce='' hours=8
+  local name ws='' ce='' hours=8
+  name=opencode-$(date +%m%d-%H%M)
   while (($#)); do
     case $1 in
       --workspace) ws=${2:?--workspace needs ORG/WS}; shift ;;
@@ -127,18 +124,13 @@ cmd_new(){
 cmd_ls(){
   require_token
   local file record obj
-  printf 'NAME\tSTATUS\tWORKSPACE\tID\n'
+  printf 'NAME\tSTATUS\tCOMPUTE_ENV\tID\n'
   while IFS= read -r file; do
     [[ -f $file ]] || continue
     record=$(cat "$file")
     obj=$(studio "$record")
     jq -r '[.name,.statusInfo.status,(.computeEnv.name // ""),.sessionId]|@tsv' <<<"$obj"
   done < <(record_files)
-  if [[ -f $state_dir/studio.json ]]; then
-    record=$(cat "$state_dir/studio.json")
-    obj=$(studio "$record")
-    jq -r '[.name,.statusInfo.status,(.computeEnv.name // ""),.sessionId]|@tsv' <<<"$obj"
-  fi
 }
 cmd_ssh_command(){
   [[ $# -eq 1 ]] || die 'usage: opencode-studio ssh-command NAME'

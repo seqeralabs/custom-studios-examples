@@ -8,5 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - run: python3 -m unittest discover -s .seqera/test -v
+      - run: sudo apt-get update && sudo apt-get install -y bats
+      - run: bats bin/test/opencode-studio.bats
       - run: docker build --platform=linux/amd64 --build-arg CONNECT_CLIENT_VERSION=0.15 -t opencode-studio .seqera
       - run: python3 .seqera/test/smoke.py opencode-studio
