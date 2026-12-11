@@ -54,7 +54,7 @@ RUN rm -f /etc/apt/sources.list.d/nodesource*.list \
 # The SpatialData packages stay unpinned. conda-forge lags the PyPI releases,
 # and a second pin here makes the solve fail more often than it helps.
 ARG NAPARI_VERSION="0.8.0"
-RUN wget -qO- https://micromamba.snakepit.net/api/micromamba/linux-64/latest \
+RUN wget -qO- https://micro.mamba.pm/api/micromamba/linux-64/latest \
     | tar -xj --strip-components=1 bin/micromamba \
     && mv micromamba /usr/local/bin/micromamba \
     && micromamba create -y -n napari -c conda-forge \
