@@ -19,6 +19,7 @@ This repository uses a **branch-per-studio** model (similar to [nf-core/test-dat
 | [`shinyngs`](https://github.com/seqeralabs/custom-studios-examples/tree/shinyngs) | Shinyngs | RNA-seq exploration with the `shinyngs` R package |
 | [`ttyd`](https://github.com/seqeralabs/custom-studios-examples/tree/ttyd) | TTYD | Web-based terminal with bioinformatics tools |
 | [`opencode-server`](https://github.com/seqeralabs/custom-studios-examples/tree/opencode-server) | OpenCode | OpenCode server for the OpenCode desktop app, connected over SSH |
+| [`rex`](https://github.com/seqeralabs/custom-studios-examples/tree/rex) | Rex | Rex terminal server for the Rex desktop app, connected over SSH |
 
 ## Quick Start: Launch from Git Repository
 
