@@ -1,0 +1,97 @@
+name: Studio Build Check
+
+# Builds every studio image a PR touches, on master and on every studio branch.
+#
+# pull_request_target runs this file from master for PRs into ANY base branch,
+# so studio branches (cellxgene, marimo, ...) need no workflow of their own.
+# Because it runs PR code, it is limited to same-repo branches (people with
+# write access and Renovate), has a read-only token, uses no secrets and no
+# shared cache, and never pushes the image.
+#
+# The `studio-build` job always reports a result, so it can be a required
+# status check: a PR whose build never ran shows as pending, not as green.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      contexts: ${{ steps.contexts.outputs.contexts }}
+    steps:
+      - name: Check out PR head
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Find Docker build contexts touched by the PR
+        id: contexts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # A context is .seqera/ (studio branches) or a top-level dir with a
+          # Dockerfile (reference examples on master).
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --paginate --jq '.[].filename' |
+            while read -r f; do
+              d="${f%%/*}"
+              [ "$d" != "$f" ] && [ -f "$d/Dockerfile" ] && echo "$d"
+            done | sort -u | jq -R . | jq -sc . > contexts.json
+          echo "Contexts to build: $(cat contexts.json)"
+          echo "contexts=$(cat contexts.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.contexts != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        context: ${{ fromJson(needs.detect.outputs.contexts) }}
+    steps:
+      - name: Check out PR head
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build ${{ matrix.context }}
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: studio-under-test:latest
+
+      - name: Check connect-client is in the image
+        run: docker run --rm --entrypoint /bin/sh studio-under-test:latest -c 'test -x /usr/bin/connect-client'
+
+  studio-build:
+    # The single check to mark as required in branch protection.
+    needs: [detect, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarize
+        env:
+          DETECT: ${{ needs.detect.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "detect=$DETECT build=$BUILD"
+          case "$DETECT" in success) ;; *) echo "::error::detect job $DETECT (fork PRs are not built)"; exit 1;; esac
+          case "$BUILD" in success|skipped) ;; *) echo "::error::studio build $BUILD"; exit 1;; esac
