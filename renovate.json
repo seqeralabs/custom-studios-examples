@@ -61,6 +61,21 @@
       "matchManagers": ["dockerfile"]
     },
     {
+      "description": "Keep the cellxgene and marimo reference images below Python 3.15: h5py (cellxgene) and the Rust dependencies of marimo 0.11.13 have no 3.15 wheels and fail to build from source",
+      "matchDepNames": ["python"],
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["cellxgene/Dockerfile", "marimo/Dockerfile"],
+      "allowedVersions": "/^3\\.([0-9]|1[0-4])([.-]|$)/"
+    },
+    {
+      "description": "Keep the cellxgene and marimo studio branches below Python 3.15, for the same reason",
+      "matchDepNames": ["python"],
+      "matchManagers": ["dockerfile"],
+      "matchBaseBranches": ["cellxgene", "marimo"],
+      "matchFileNames": [".seqera/Dockerfile"],
+      "allowedVersions": "/^3\\.([0-9]|1[0-4])([.-]|$)/"
+    },
+    {
       "description": "Group GitHub Actions updates",
       "groupName": "github-actions",
       "matchManagers": ["github-actions"]
